@@ -16,6 +16,7 @@
 | № | Работа | Статус | Где лежит |
 | --- | --- | --- | --- |
 | 1 | HA Postgres Cluster. Развёртывание кластера PostgreSQL, проверка репликации и переключения лидера через HAProxy | Отчёт готов | [lab1/report.md](lab1/report.md) |
+| 2 | Loki + Zabbix + Grafana. Сбор логов и мониторинг Nextcloud с двумя дашбордами в Grafana | Отчёт готов | [lab2/report.md](lab2/report.md) |
 
 ## Состав репозитория
 
@@ -27,3 +28,10 @@
 | [lab1/postgres0.yml](lab1/postgres0.yml), [lab1/postgres1.yml](lab1/postgres1.yml) | Конфигурации Patroni для обеих нод |
 | [lab1/haproxy.cfg](lab1/haproxy.cfg) | Настройка подключения к текущему лидеру и страницы статистики HAProxy |
 | [lab1/screenshots/](lab1/screenshots/) | Скриншоты развёртывания, проверки репликации и переключения лидера |
+| [lab2/report.md](lab2/report.md) | Отчёт по логированию, мониторингу и визуализации, выполнение задания и ответы на вопросы |
+| [lab2/docker-compose.yml](lab2/docker-compose.yml) | Запуск Nextcloud, Loki, Promtail, Grafana, Zabbix и PostgreSQL для Zabbix |
+| [lab2/promtail_config.yml](lab2/promtail_config.yml) | Чтение журнала Nextcloud и отправка записей в Loki |
+| [lab2/template.yml](lab2/template.yml) | Шаблон Zabbix для проверки состояния Nextcloud и срабатывания триггера в режиме обслуживания |
+| [lab2/grafana/provisioning/](lab2/grafana/provisioning/) | Настройка плагина Zabbix, источников данных и загрузки дашбордов |
+| [lab2/grafana/dashboards/](lab2/grafana/dashboards/) | Дашборды состояния Nextcloud и таблицы логов |
+| [lab2/screenshots/](lab2/screenshots/) | Скриншоты запуска стенда, проверки мониторинга, запросов и дашбордов |
