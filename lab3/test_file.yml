@@ -1,0 +1,33 @@
+---
+- name: Create, check, update and remove a test file
+  hosts: my_servers
+  connection: local
+  vars:
+    test_file_path: "{{ ansible_facts.env.HOME }}/test.txt"
+    initial_content: |
+      test_file_content
+    updated_content: |
+      updated_test_file_content
+  tasks:
+    - name: Create the test file with the initial content
+      ansible.builtin.copy:
+        dest: "{{ test_file_path }}"
+        content: "{{ initial_content }}"
+        mode: '0644'
+
+    - name: Verify the initial content
+      ansible.builtin.slurp:
+        src: "{{ test_file_path }}"
+      register: test_file
+      failed_when: (test_file.content | default('') | b64decode) != initial_content
+
+    - name: Write different content to the test file
+      ansible.builtin.copy:
+        dest: "{{ test_file_path }}"
+        content: "{{ updated_content }}"
+        mode: '0644'
+
+    - name: Remove the test file
+      ansible.builtin.file:
+        path: "{{ test_file_path }}"
+        state: absent
