@@ -1,0 +1,6 @@
+---
+domain_name: carlia.duckdns.org
+site_root: /usr/share/caddy
+log:
+  file: /var/log/caddy/access.log
+  level: INFO
