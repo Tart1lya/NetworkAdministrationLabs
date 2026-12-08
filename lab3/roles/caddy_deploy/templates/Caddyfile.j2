@@ -1,0 +1,22 @@
+{{ domain_name }} {
+    root * {{ site_root }}
+    file_server
+
+    header {
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        X-Lab "lab3-ansible-caddy"
+    }
+
+    tls {
+        dns duckdns {env.DUCKDNS_API_TOKEN}
+        propagation_delay 60s
+        propagation_timeout -1
+    }
+
+    log {
+        output file {{ log.file }}
+        format json
+        level {{ log.level }}
+    }
+}
