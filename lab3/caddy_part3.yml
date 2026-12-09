@@ -1,10 +1,5 @@
 ---
-- name: Deploy local Caddy with DuckDNS
-  hosts: my_servers
-  connection: local
-  become: true
-  tasks:
-    - name: Run local deployment tasks
-      ansible.builtin.include_role:
-        name: caddy_deploy
-        tasks_from: main_part3
+- ansible.builtin.import_playbook: caddy_deploy.yml
+  vars:
+    caddy_configure_domain: true
+    caddy_custom_site: true

@@ -30,3 +30,7 @@
     name: caddy
     state: present
     update_cache: true
+
+- name: Configure Caddy for the DuckDNS domain
+  ansible.builtin.include_tasks: main_part3.yml
+  when: caddy_configure_domain | default(false) | bool

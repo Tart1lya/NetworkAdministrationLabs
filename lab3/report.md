@@ -1,354 +1,165 @@
-# Часть 3. Домен и настройка Caddyfile
+# Часть 1. Установка и настройка Ansible
 
-## Подготовка локального окружения
+### 1. Подготовка стенда
 
-### 1. Запуск Ubuntu в Docker
-
-Для хранения файлов проекта создали папку:
+Для контрольного запуска использовали Debian 13 в Docker Desktop на Mac. Подключили папку lab3 к контейнеру по пути /lab3 и опубликовали порты только на локальном адресе Mac.
 
 ```bash
-mkdir -p "$HOME/network-lab3"
+docker run -d --rm --name netadmin-lab3-clean \
+  -p 127.0.0.1:18083:80 -p 127.0.0.1:18443:443 \
+  --mount "type=bind,src=$PWD/lab3,dst=/lab3,readonly" \
+  --workdir /lab3 debian:13-slim sleep infinity
+docker exec -it netadmin-lab3-clean bash
 ```
 
-Запустили контейнер с подключением рабочей папки и публикацией портов HTTP и HTTPS:
+В контейнере установили Python, создали виртуальное окружение и установили Ansible через pip. Команды Ansible выполняли из /lab3.
 
 ```bash
-docker run -d \
-  --name lab3-ubuntu \
-  --hostname lab3-ubuntu \
-  -p 127.0.0.1:80:80 \
-  -p 127.0.0.1:443:443 \
-  -v "$HOME/network-lab3:/work" \
-  -w /work \
-  ubuntu:24.04 \
-  sleep infinity
+apt-get update
+apt-get install -y --no-install-recommends ca-certificates python3-apt python3-venv
+python3 -m venv /opt/ansible
+source /opt/ansible/bin/activate
+python -m pip install ansible
+ansible --version
 ```
 
-Папка проекта доступна в контейнере по пути `/work`. Порты опубликованы на адресе `127.0.0.1`, поэтому сайт доступен с локального компьютера.
+### 2. Настройка inventory и проверка подключения
 
-Проверили состояние контейнера:
+В файле ansible.cfg указали путь к inventory. В inventory/hosts добавили группу my_servers и хост local_server с адресом localhost. Параметр `-c local` выполняет модули внутри того же контейнера.
 
 ```bash
-docker ps --filter name=lab3-ubuntu
+ansible-inventory --graph
+ansible my_servers -m ping -c local
 ```
 
-Контейнер перешел в состояние `Up`.
+В группе my_servers появился local_server. Модуль ping завершился со статусом SUCCESS и вернул "pong".
 
-![Контейнер Ubuntu и опубликованные порты](screenshots/part3-02-container.png)
+### 3. Создание и удаление тестового файла
 
-Проверили версию операционной системы:
+Модулем shell создали test.txt в домашней директории и проверили содержимое. После этого удалили файл модулем file.
 
 ```bash
-docker exec lab3-ubuntu cat /etc/os-release
+ansible my_servers -c local -m shell -a 'echo test_file_content > "$HOME/test.txt"'
+cat "$HOME/test.txt"
+ansible my_servers -c local -m file -a 'path=$HOME/test.txt state=absent'
+test ! -e "$HOME/test.txt"
 ```
 
-В контейнере установлена Ubuntu 24.04.5 LTS.
+Команда cat вывела "test_file_content". После удаления Ansible вернул состояние "absent", а последняя проверка подтвердила отсутствие файла.
 
-![Версия Ubuntu внутри контейнера](screenshots/part3-03-ubuntu.png)
+![Проверка Ansible и команды с тестовым файлом](screenshots/part1-01-ansible-check.png)
 
-### 2. Установка и проверка Ansible
-
-Установили Ansible и необходимые пакеты:
-
-```bash
-docker exec lab3-ubuntu apt-get update
-docker exec lab3-ubuntu apt-get install -y ansible curl ca-certificates python3-debian
-```
-
-В рабочей директории подготовили файл `ansible.cfg`:
-
-```ini
-[defaults]
-inventory = inventory/hosts
-```
-
-В файле `inventory/hosts` описали локальный хост:
-
-```ini
-[my_servers]
-local_server ansible_host=localhost ansible_connection=local ansible_python_interpreter=/usr/bin/python3
-```
-
-Ansible запускается внутри Ubuntu-контейнера, поэтому `localhost` обозначает сам контейнер.
-
-Проверили выполнение модуля Ansible:
-
-```bash
-docker exec lab3-ubuntu ansible my_servers -m ping
-```
-
-Получили результат `SUCCESS` и ответ `"ping": "pong"`.
-
-![Успешная проверка Ansible](screenshots/part3-04-ansible-ping.png)
-
-### 3. Установка Caddy с поддержкой DuckDNS
-
-Для получения сертификата без входящих подключений из интернета использовали проверку DNS-01. Для этого установили Caddy с модулем `dns.providers.duckdns`.
-
-В роль `caddy_deploy` включили установку необходимых пакетов, загрузку исполняемого файла Caddy и создание директорий:
-
-- `/etc/caddy` — конфигурация;
-- `/usr/share/caddy` — файлы сайта;
-- `/var/log/caddy` — журналы.
-
-Основной playbook `caddy_deploy.yml`:
-
-```yaml
 ---
-- name: Install and configure Caddy
-  hosts: my_servers
-  connection: local
-  become: true
-  roles:
-    - caddy_deploy
-```
 
-Запустили установку:
+# Часть 2. Установка Caddy
 
-```bash
-docker exec lab3-ubuntu ansible-playbook caddy_deploy.yml
-```
+### Шаг 1. Подготовка роли
 
-Проверили версию Caddy и наличие модуля:
+В файле caddy_deploy.yml указали группу my_servers, локальное подключение и роль caddy_deploy. Для установки пакетов включили повышение привилегий через `become: true`.
+
+В tasks/main.yml роли описали установку зависимостей, подключение репозитория Caddy и установку пакета. Для репозитория указали типы deb и deb-src и отдельный ключ подписи. Ansible сохранил параметры источника в caddy-stable.sources. [Документация по установке Caddy](https://caddyserver.com/docs/install)
+
+### Шаг 2. Запуск плейбука и проверка
+
+Запустили плейбук и проверили установленный пакет, источник и стандартную конфигурацию.
 
 ```bash
-docker exec lab3-ubuntu caddy version
-docker exec lab3-ubuntu sh -c 'caddy list-modules | grep duckdns'
+ansible-playbook caddy_deploy.yml
+dpkg-query -W caddy
+apt-cache policy caddy
+/usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+/usr/bin/caddy start --config /etc/caddy/Caddyfile --adapter caddyfile
+curl -I http://127.0.0.1/
 ```
 
-Установлена версия Caddy 2.11.9. В списке модулей присутствует `dns.providers.duckdns`. Установка завершилась без ошибок.
+Установилась версия Caddy 2.11.9 из официального репозитория. Проверка конфигурации вернула "Valid configuration". Сервер ответил `HTTP 200 OK` и отдал стандартную страницу "Caddy works!".
 
-![Установка Caddy и проверка модуля DuckDNS](screenshots/part3-05-caddy-install.png)
+![Установка Caddy и проверка стандартной страницы](screenshots/part2-01-caddy-install.png)
 
-## Домен и настройка Caddyfile
+---
+
+# Часть 3. Домен и настройка Caddyfile
 
 ### 1. Регистрация домена
 
-В сервисе DuckDNS зарегистрировали доменное имя `carlia.duckdns.org`.
+В DuckDNS зарегистрировали имя carlia.duckdns.org. На исходном стенде Ubuntu добавили в файл /etc/hosts на Mac строку `127.0.0.1 carlia.duckdns.org`. Браузер подключался к локальному порту Docker с доменным именем в запросе.
 
 ![Регистрация домена в DuckDNS](screenshots/part3-01-duckdns.png)
 
-Адрес, отображаемый в панели DuckDNS, был автоматически определен сервисом. Для локального открытия сайта использовали отдельное сопоставление имени с адресом в файле `hosts`.
+### 2. Переменные и шаблон
 
-### 2. Настройка локального разрешения имени
+В файле roles/caddy_deploy/vars/main.yml указали имя домена, корневую директорию /usr/share/caddy, путь к журналу /var/log/caddy/access.log и уровень INFO. В шаблоне Caddyfile.j2 настроили раздачу файлов и запись запросов в формате JSON.
 
-В файл `/etc/hosts` на Mac добавили строку:
+Для HTTPS использовали DNS-01. Caddy с модулем DuckDNS добавляет проверочную DNS-запись через API сервиса. Входящие соединения от центра сертификации до контейнера для этого способа проверки не нужны. [Модуль DuckDNS для Caddy](https://github.com/caddy-dns/duckdns)
 
-```text
-127.0.0.1 carlia.duckdns.org
-```
+Роль подбирает сборку Caddy под архитектуру контейнера и сохраняет её в /usr/local/bin/caddy-duckdns. Токен хранится в /etc/caddy/duckdns.token с правами 0600. Роль передаёт его в переменную DUCKDNS_API_TOKEN, на которую ссылается шаблон.
 
-Таким образом, на данном компьютере домен указывает на локальные порты, опубликованные Docker. 
+### 3. Применение конфигурации
 
-Проверили разрешение имени:
+Запустили тот же плейбук с параметром настройки домена.
 
 ```bash
-dscacheutil -q host -a name carlia.duckdns.org
+ansible-playbook caddy_deploy.yml -e caddy_configure_domain=true
 ```
 
-Получили адрес `127.0.0.1`.
+Ansible проверил конфигурацию перед записью в /etc/caddy/Caddyfile. При первом запуске для домена роль остановила запущенный Caddy из пакета и запустила сборку с DuckDNS. При последующем применении конфигурации использовали `caddy reload`.
 
-![Проверка локального адреса домена](screenshots/part3-06-local-domain.png)
+### 4. Проверка HTTPS
 
-### 3. Переменные и шаблон Jinja2
+На исходном стенде Ubuntu открыли https://carlia.duckdns.org и увидели тестовую страницу. Выдачу сертификата Let's Encrypt для этого имени 8 декабря 2026 года подтвердили по публичному журналу сертификатов. [Запись в журнале Certificate Transparency](https://api.certspotter.com/v1/issuances?domain=carlia.duckdns.org&expand=dns_names&expand=issuer)
 
-В файле `roles/caddy_deploy/vars/main.yml` определили домен, корневую директорию сайта и параметры журнала:
+![Тестовая страница по HTTPS на исходном стенде](screenshots/part3-08-https.png)
 
-```yaml
+При контрольном запуске в чистом Debian проверили HTTPS с временным тестовым сертификатом и доверенным корневым сертификатом, переданным в curl через `--cacert`. Запрос к домену вернул `HTTP 200` и стандартную страницу пакета Caddy. Заголовков из задания 2а в ответе ещё не было.
+
 ---
-domain_name: carlia.duckdns.org
-site_root: /usr/share/caddy
-log:
-  file: /var/log/caddy/access.log
-  level: INFO
-```
 
-Создали шаблон `roles/caddy_deploy/templates/Caddyfile.j2`. Конфигурация для части 3:
+## Выполнение задания
 
-```jinja2
-{{ domain_name }} {
-    root * {{ site_root }}
-    file_server
+### Задание 1. Плейбук для работы с файлом
 
-    tls {
-        dns duckdns {env.DUCKDNS_API_TOKEN}
-        propagation_delay 60s
-        propagation_timeout -1
-    }
+В test_file.yml перенесли работу с файлом в четыре задачи.
 
-    log {
-        output file {{ log.file }}
-        format json
-        level {{ log.level }}
-    }
-}
-```
-
-Модуль `template` подставляет значения переменных и сохраняет готовую конфигурацию в `/etc/caddy/Caddyfile`.
-
-Директива `file_server` включает раздачу статических файлов. Блок `log` настраивает запись запросов в формате JSON.
-
-### 4. Получение сертификата через DNS-01
-
-Для подтверждения владения доменом использовали API DuckDNS. Токен сохранили внутри контейнера в файле `/etc/caddy/duckdns.token`, доступном только пользователю `root`.
-
-Перед запуском Caddy токен передаётся в переменную окружения `DUCKDNS_API_TOKEN`. В шаблоне хранится ссылка на эту переменную, а не само секретное значение. Для задач Ansible, работающих с токеном, установлен параметр `no_log: true`.
-
-При проверке DNS возникал тайм-аут обращения из контейнера к авторитетному DNS-серверу DuckDNS. Поэтому добавили:
-
-```text
-propagation_delay 60s
-propagation_timeout -1
-```
-
-Первая настройка задает задержку перед проверкой, вторая отключает предварительную проверку распространения записи самим Caddy. Проверку владения доменом при выдаче сертификата выполняет Let's Encrypt.
-
-Использование DNS-01 позволило получить доверенный сертификат без публикации локального веб-сервера в интернете.
-
-### 5. Применение конфигурации
-
-В роль добавили задачи:
-
-1. Создание начальной тестовой страницы.
-2. Формирование `/etc/caddy/Caddyfile` из шаблона.
-3. Проверка конфигурации командой `caddy validate`.
-4. Проверка доступности локального API Caddy.
-5. Запуск Caddy, если он ещё не работает.
-6. Применение новой конфигурации командой `caddy reload`, если шаблон изменился.
-
-Поскольку в контейнере не запущен `systemd`, управление Caddy выполняется через команды `caddy start` и `caddy reload`.
-
-Запустили playbook:
+1. Модулем copy создали test.txt с содержимым "test_file_content".
+2. Модулем slurp прочитали файл и сравнили содержимое с исходным текстом.
+3. Модулем copy записали "updated_test_file_content".
+4. Модулем file удалили файл.
 
 ```bash
-docker exec lab3-ubuntu ansible-playbook caddy_deploy.yml
+ansible-playbook --diff test_file.yml
+test ! -e "$HOME/test.txt"
 ```
 
-Выполнение завершилось с `unreachable=0` и `failed=0`.
+По выводу `--diff` проверили замену строки перед удалением. Плейбук завершился с `failed=0`. При проверке с неверным исходным текстом плейбук остановился на втором шаге.
 
-![Успешное применение конфигурации Caddy](screenshots/part3-07-caddy-configure.png)
+![Создание, проверка, изменение и удаление тестового файла](screenshots/task1-01-playbook.png)
 
-### 6. Проверка сайта по HTTPS
+### Задание 2а. HTTP-заголовки и собственная страница
 
-В браузере открыли:
+В шаблоне Caddyfile.j2 добавили блок header. Ansible скопировал собственный index.html из роли в /var/www/lab3. После применения конфигурации сервер начал отдавать эту страницу по тому же адресу.
 
-```text
-https://carlia.duckdns.org
+```bash
+ansible-playbook caddy_deploy.yml -e caddy_configure_domain=true -e caddy_custom_site=true
 ```
 
-Отобразилась подготовленная тестовая страница `Caddy is working!`.
-
-В данной сборке использовался отдельно загруженный исполняемый файл Caddy, поэтому начальную страницу создали задачей Ansible.
-
-![Тестовая страница Caddy](screenshots/part3-08-https.png)
-
-Дополнительно проверили HTTPS командой curl без отключения проверки сертификата:
+На исходном стенде проверили HTTPS и заголовки через curl с включённой проверкой сертификата.
 
 ```bash
 curl -I --noproxy '*' \
   --resolve carlia.duckdns.org:443:127.0.0.1 \
-  https://carlia.duckdns.org
+  https://carlia.duckdns.org/
 ```
 
-Получили ответ `HTTP/2 200`. Параметр `--resolve` направляет запрос на локальный адрес, сохраняя проверку сертификата для имени `carlia.duckdns.org`.
+Сервер вернул `HTTP/2 200`. В ответе появились `Referrer-Policy` со значением "strict-origin-when-cross-origin", `X-Content-Type-Options` со значением "nosniff" и `X-Lab` со значением "lab3-ansible-caddy".
 
-# Задание 2а. Расширение конфигурации и собственная страница
+![Проверка HTTPS и добавленных заголовков на исходном стенде](screenshots/task2a-02-headers.png)
 
-### 1. Подготовка собственной страницы
+В браузере открылась собственная страница с заголовком "Hello world!".
 
-Создали файл `roles/caddy_deploy/files/index.html` с собственной страницей. На ней разместили заголовок `Hello world!`, номер лабораторной работы, домен и описание использованных инструментов.
+![Собственная страница сайта на исходном стенде](screenshots/task2a-03-website.png)
 
-Для автоматической установки страницы добавили задачу:
+После запросов просмотрели записи /var/log/caddy/access.log. В журнале сохранились метод запроса, имя хоста, статус ответа и данные TLS в формате JSON.
 
-```yaml
-- name: Deploy custom website
-  ansible.builtin.copy:
-    src: index.html
-    dest: "{{ site_root }}/index.html"
-    owner: root
-    group: root
-    mode: '0644'
-```
+![Записи HTTPS-запросов в журнале доступа](screenshots/part3-09-access-log.png)
 
-Страница устанавливается в `/usr/share/caddy/index.html`.
-
-### 2. Добавление HTTP-заголовков
-
-В шаблон Caddyfile добавили блок:
-
-```caddyfile
-header {
-    X-Content-Type-Options "nosniff"
-    Referrer-Policy "strict-origin-when-cross-origin"
-    X-Lab "lab3-ansible-caddy"
-}
-```
-
-Назначение заголовков:
-
-- `X-Content-Type-Options: nosniff` запрещает браузеру угадывать MIME-тип содержимого.
-- `Referrer-Policy: strict-origin-when-cross-origin` задаёт правила передачи адреса источника запроса.
-- `X-Lab: lab3-ansible-caddy` — пользовательский заголовок для проверки расширения конфигурации.
-
-### 3. Развертывание изменений
-
-Повторно запустили playbook:
-
-```bash
-docker exec lab3-ubuntu ansible-playbook caddy_deploy.yml
-```
-
-Ansible обновил конфигурацию, применил ее через `caddy reload` и скопировал собственную страницу.
-
-Результат выполнения: `ok=10`, `changed=3`, `unreachable=0`, `failed=0`, `skipped=1`. Задача запуска была пропущена, поскольку Caddy уже работал.
-
-![Развертывание собственной страницы и обновлённой конфигурации](screenshots/task2a-01-deploy.png)
-
-### 4. Проверка заголовков
-
-Выполнили:
-
-```bash
-curl -I --noproxy '*' \
-  --resolve carlia.duckdns.org:443:127.0.0.1 \
-  https://carlia.duckdns.org
-```
-
-Получили `HTTP/2 200`. В ответе присутствуют все добавленные заголовки:
-
-```text
-referrer-policy: strict-origin-when-cross-origin
-x-content-type-options: nosniff
-x-lab: lab3-ansible-caddy
-```
-
-Команда выполнена без параметра `-k`, поэтому проверка доверия к сертификату оставалась включённой.
-
-![Проверка HTTPS и добавленных HTTP-заголовков](screenshots/task2a-02-headers.png)
-
-### 5. Проверка собственной страницы
-
-После обновления страницы в Safari отобразился новый файл `index.html`. В адресной строке видно доменное имя `carlia.duckdns.org`.
-
-![Собственная страница сайта](screenshots/task2a-03-website.png)
-
-## Проверка журнала доступа
-
-После запросов к сайту просмотрели последние две записи журнала:
-
-```bash
-docker exec lab3-ubuntu tail -n 2 /var/log/caddy/access.log
-```
-
-В журнале присутствуют JSON-записи:
-
-- запрос `HEAD` от curl;
-- запрос `GET` от Safari;
-- доменное имя `carlia.duckdns.org`;
-- статус ответа `200`;
-- сведения о TLS и протоколе HTTP/2;
-- настроенные заголовки ответа.
-
-Адрес `172.17.0.1` в журнале относится к внутренней сети Docker.
-
-![JSON-журнал запросов к сайту](screenshots/part3-09-access-log.png)
+На контрольном стенде также получили `HTTP/2 200`, все три заголовка и страницу "Hello world!". В журнале подтвердили запись HTTPS-запроса с заголовком X-Lab. Повторный запуск завершился с `changed=0` и `failed=0`.

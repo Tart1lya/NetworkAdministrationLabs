@@ -1,84 +1,107 @@
 ---
-- name: Install prerequisites
-  ansible.builtin.apt:
-    name:
-      - curl
-      - ca-certificates
-    state: present
-    update_cache: true
-    cache_valid_time: 3600
-
-- name: Install Caddy with DuckDNS support
-  ansible.builtin.get_url:
-    url: "https://caddyserver.com/api/download?os=linux&arch=amd64&p=github.com%2Fcaddy-dns%2Fduckdns"
-    dest: /usr/local/bin/caddy
-    mode: '0755'
-    timeout: 300
-
-- name: Create Caddy directories
+- name: Set permissions on the existing DuckDNS token file
   ansible.builtin.file:
-    path: "{{ item }}"
-    state: directory
-    mode: '0755'
-  loop:
-    - /etc/caddy
-    - /usr/share/caddy
-    - /var/log/caddy
-
-- name: Create initial test page
-  ansible.builtin.copy:
-    dest: /usr/share/caddy/index.html
-    content: |
-      <!doctype html>
-      <html lang="en">
-      <head><meta charset="utf-8"><title>Caddy test</title></head>
-      <body><h1>Caddy is working!</h1><p>Lab 3 — HTTPS test.</p></body>
-      </html>
-    mode: '0644'
-    force: false
-
-- name: Apply Caddy configuration template
-  ansible.builtin.template:
-    src: Caddyfile.j2
-    dest: /etc/caddy/Caddyfile
-    mode: '0644'
-  register: caddy_config
-
-- name: Validate Caddy configuration
-  ansible.builtin.shell: |
-    export DUCKDNS_API_TOKEN="$(cat /etc/caddy/duckdns.token)"
-    caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
-  changed_when: false
-  no_log: true
-
-- name: Check whether Caddy is running
-  ansible.builtin.uri:
-    url: http://127.0.0.1:2019/config/
-    return_content: false
-  register: caddy_admin
-  failed_when: false
-  changed_when: false
-
-- name: Start Caddy
-  ansible.builtin.shell: |
-    export DUCKDNS_API_TOKEN="$(cat /etc/caddy/duckdns.token)"
-    caddy start --config /etc/caddy/Caddyfile --adapter caddyfile > /var/log/caddy/runtime.log 2>&1
-  when: caddy_admin.status != 200
-  no_log: true
-
-- name: Reload Caddy after configuration changes
-  ansible.builtin.shell: |
-    export DUCKDNS_API_TOKEN="$(cat /etc/caddy/duckdns.token)"
-    caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
-  when:
-    - caddy_admin.status == 200
-    - caddy_config.changed
-  no_log: true
-
-- name: Deploy custom website
-  ansible.builtin.copy:
-    src: index.html
-    dest: "{{ site_root }}/index.html"
+    path: /etc/caddy/duckdns.token
+    state: file
     owner: root
     group: root
-    mode: '0644'
+    mode: '0600'
+
+- name: Read the DuckDNS token
+  ansible.builtin.slurp:
+    src: /etc/caddy/duckdns.token
+  register: caddy_duckdns_token
+  no_log: true
+
+- name: Check that the DuckDNS token file is not empty
+  ansible.builtin.assert:
+    that: (caddy_duckdns_token.content | b64decode | trim | length) > 0
+    fail_msg: Write the DuckDNS token to /etc/caddy/duckdns.token before enabling the domain.
+    quiet: true
+
+- name: Check whether the DuckDNS build is installed
+  ansible.builtin.stat:
+    path: /usr/local/bin/caddy-duckdns
+    get_checksum: false
+    get_mime: false
+  register: caddy_duckdns_binary
+
+- name: Install the DuckDNS build if it is missing
+  when: not caddy_duckdns_binary.stat.exists
+  block:
+    - name: Get the Linux package architecture
+      ansible.builtin.command: dpkg --print-architecture
+      register: caddy_arch
+      changed_when: false
+
+    - name: Download Caddy with the DuckDNS module
+      ansible.builtin.get_url:
+        url: "https://caddyserver.com/api/download?os=linux&arch={{ caddy_arch.stdout }}&p=github.com%2Fcaddy-dns%2Fduckdns"
+        dest: /usr/local/bin/caddy-duckdns
+        mode: '0755'
+        timeout: 300
+
+- name: Create the Caddy log directory
+  ansible.builtin.file:
+    path: "{{ log.file | dirname }}"
+    state: directory
+    mode: '0755'
+
+- name: Deploy the custom page for task 2a
+  when: caddy_custom_site | default(false) | bool
+  block:
+    - name: Create the custom site directory
+      ansible.builtin.file:
+        path: "{{ custom_site_root }}"
+        state: directory
+        mode: '0755'
+
+    - name: Copy the custom index.html
+      ansible.builtin.copy:
+        src: index.html
+        dest: "{{ custom_site_root }}/index.html"
+        mode: '0644'
+
+- name: Validate and apply the Caddy configuration
+  environment:
+    DUCKDNS_API_TOKEN: "{{ caddy_duckdns_token.content | b64decode | trim }}"
+  block:
+    - name: Generate the Caddyfile from the Jinja2 template
+      ansible.builtin.template:
+        src: Caddyfile.j2
+        dest: /etc/caddy/Caddyfile
+        mode: '0644'
+        validate: /usr/local/bin/caddy-duckdns validate --config %s --adapter caddyfile
+      register: caddy_config
+      no_log: true
+
+    - name: Check the DuckDNS build's local admin API
+      ansible.builtin.uri:
+        url: http://127.0.0.1:2020/config/
+        use_proxy: false
+      register: caddy_duckdns_admin
+      failed_when: false
+
+    - name: Switch from the packaged Caddy to the DuckDNS build
+      when: caddy_duckdns_admin.status != 200
+      block:
+        - name: Check the packaged Caddy's local admin API
+          ansible.builtin.uri:
+            url: http://127.0.0.1:2019/config/
+            use_proxy: false
+          register: caddy_package_admin
+          failed_when: false
+
+        - name: Stop the packaged Caddy if it is running
+          ansible.builtin.command: /usr/bin/caddy stop --address 127.0.0.1:2019
+          when: caddy_package_admin.status == 200
+
+        - name: Start Caddy with the DuckDNS module
+          ansible.builtin.command: /usr/local/bin/caddy-duckdns start --config /etc/caddy/Caddyfile --adapter caddyfile
+          no_log: true
+
+    - name: Reload the running Caddy with the generated configuration
+      ansible.builtin.command: /usr/local/bin/caddy-duckdns reload --address 127.0.0.1:2020 --config /etc/caddy/Caddyfile --adapter caddyfile
+      when: caddy_duckdns_admin.status == 200
+      changed_when: caddy_config.changed
+      no_log: true
